@@ -1,0 +1,6 @@
+---
+# "build"  -> build/scan/sign host (registry): installs cosign PRIVATE key + web build context
+# "deploy" -> runtime gate host (docker-host): installs cosign PUBLIC key + full stack
+pipeline_mode: deploy
+# Repo root on the controller (site.yml lives in iac/ansible/).
+pipeline_repo_root: "{{ playbook_dir }}/../.."

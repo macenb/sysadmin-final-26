@@ -1,0 +1,16 @@
+# Copy to terraform.tfvars (gitignored) and fill in.
+pve_endpoint   = "https://172.19.5.2:8006/"
+pve_api_token  = "root@pam!terraform=00000000-0000-0000-0000-000000000000"
+pve_insecure   = true
+pve_node       = "pve"
+pve_node_addresses = {
+  "pve-1" = "172.19.5.2"
+  "pve-2" = "172.19.5.3" # set pve-2's reachable SSH IP
+}
+datastore      = "labstorage"
+snippet_datastore = "local"   # snippets/ISOs can't live on RBD; keep on a dir/CephFS store
+template_id    = 9001
+bridge         = "vmbr0"
+ssh_public_key = "ssh-ed25519 AAAA... you@lab"
+windows_iso    = "local:iso/windows-server-2022.iso"
+virtio_iso     = "local:iso/virtio-win.iso"

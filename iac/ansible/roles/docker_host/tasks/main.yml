@@ -1,0 +1,119 @@
+---
+# OPTIONAL (CIS 1.1): put /var/lib/docker on its own disk. Disabled by default
+# because the Terraform VMs ship a single disk. To enable: add a second disk to
+# docker-host in Terraform (it appears as /dev/sdb), then run with
+# -e docker_data_disk=true.
+- name: Mount /var/lib/docker on dedicated disk (CIS 1.1)
+  when: docker_data_disk | default(false)
+  block:
+    - name: Create filesystem on /dev/sdb
+      community.general.filesystem:
+        fstype: ext4
+        dev: /dev/sdb
+    - name: Mount /var/lib/docker
+      ansible.posix.mount:
+        path: /var/lib/docker
+        src: /dev/sdb
+        fstype: ext4
+        opts: defaults,nodev
+        state: mounted
+
+- name: Install Docker Engine from Docker's apt repo
+  block:
+    - name: Install Docker apt prerequisites
+      ansible.builtin.apt:
+        name: [ca-certificates, curl, gnupg]
+        state: present
+        update_cache: true
+    - name: Add Docker GPG key
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: "0644"
+    - name: Add Docker repo
+      ansible.builtin.apt_repository:
+        repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu jammy stable"
+        filename: docker
+    - name: Install Docker Engine packages
+      ansible.builtin.apt:
+        name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
+        state: present
+        update_cache: true
+
+# CIS Docker Benchmark Section 2 — daemon.json
+- name: Deploy hardened daemon.json
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      {
+        "icc": false,
+        "log-level": "info",
+        "log-driver": "json-file",
+        "log-opts": { "max-size": "10m", "max-file": "3" },
+        "live-restore": true,
+        "userland-proxy": false,
+        "no-new-privileges": true,
+        "userns-remap": "default"
+      }
+  notify: Restart docker
+
+- name: Secure daemon.json ownership/perms (CIS Section 3)
+  ansible.builtin.file:
+    path: /etc/docker/daemon.json
+    owner: root
+    group: root
+    mode: "0644"
+
+# The root CA is exported from win-ca and dropped in this role's files/ dir on the
+# CONTROLLER before running. If it's not there yet, skip trust install (hardening
+# still proceeds) and re-run once the cert exists to enable registry/proxy TLS.
+- name: Check for exported Lab Root CA on the controller
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/rootca.crt"
+  delegate_to: localhost
+  become: false
+  register: docker_host_rootca
+
+- name: Install the Lab Root CA so docker/registry TLS is trusted
+  ansible.builtin.copy:
+    src: files/rootca.crt
+    dest: /usr/local/share/ca-certificates/lab-root-ca.crt
+    mode: "0644"
+  when: docker_host_rootca.stat.exists
+  notify:
+    - Update CA trust store
+    - Restart docker
+
+# Guarantee the CA is active in /etc/ssl/certs/ca-certificates.crt (the store Go
+# binaries like cosign read) even if the copy above reported 'ok' and the handler
+# did not fire — e.g. after a prior run that half-completed. Idempotent.
+- name: Ensure the Lab Root CA is active in the system trust bundle
+  ansible.builtin.command: update-ca-certificates
+  register: docker_host_ucc
+  changed_when: "'added' in docker_host_ucc.stdout"
+  when: docker_host_rootca.stat.exists
+
+- name: Warn when the Lab Root CA has not been exported yet
+  ansible.builtin.debug:
+    msg: >-
+      rootca.crt not found in {{ role_path }}/files/ — skipping CA trust.
+      Export it from win-ca and re-run to enable registry/proxy TLS trust.
+  when: not docker_host_rootca.stat.exists
+
+- name: Allow HTTPS (Caddy) through host firewall
+  community.general.ufw:
+    rule: allow
+    port: "443"
+    proto: tcp
+
+- name: Fetch docker-bench-security for evidence
+  ansible.builtin.git:
+    repo: https://github.com/docker/docker-bench-security.git
+    dest: /opt/docker-bench-security
+    version: master
+
+# Trivy + cosign + the deploy-gate script are installed by the `pipeline` role
+# (pipeline_mode: deploy), applied to this host in site.yml.

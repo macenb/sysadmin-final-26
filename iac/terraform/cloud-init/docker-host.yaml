@@ -1,0 +1,29 @@
+#cloud-config
+hostname: ${hostname}
+fqdn: ${hostname}.lab.local
+manage_etc_hosts: true
+
+users:
+  - name: ${ci_user}
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+    ssh_authorized_keys:
+      - ${ssh_pubkey}
+
+package_update: true
+package_upgrade: true
+packages:
+  - qemu-guest-agent
+  - python3            # for ansible
+  - curl
+  - ca-certificates
+
+# Put /var/lib/docker on its own filesystem (CIS Docker 1.1).
+# A second disk is expected at /dev/sdb; adjust in Terraform if different.
+bootcmd:
+  - [ cloud-init-per, once, gpt-docker, bash, -c, "test -b /dev/sdb" ]
+
+runcmd:
+  - systemctl enable --now qemu-guest-agent
+  # Ansible (iac/ansible) does Docker install + CIS hardening after this boots.

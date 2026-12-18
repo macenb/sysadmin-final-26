@@ -1,0 +1,77 @@
+---
+- name: Add Wazuh apt repo key
+  ansible.builtin.get_url:
+    url: https://packages.wazuh.com/key/GPG-KEY-WAZUH
+    dest: /etc/apt/keyrings/wazuh.gpg.key
+    mode: "0644"
+
+- name: Add Wazuh repo
+  ansible.builtin.apt_repository:
+    repo: "deb [signed-by=/etc/apt/keyrings/wazuh.gpg.key] https://packages.wazuh.com/4.x/apt/ stable main"
+    filename: wazuh
+
+- name: Install Wazuh agent (pinned to the manager version)
+  ansible.builtin.apt:
+    name: "wazuh-agent={{ wazuh_agent_version }}"
+    state: present
+    update_cache: true
+    allow_downgrade: true
+  environment:
+    WAZUH_MANAGER: "{{ wazuh_manager_ip }}"
+    WAZUH_AGENT_NAME: "{{ inventory_hostname }}"
+
+# Keep apt/unattended-upgrades from bumping the agent past the manager version.
+- name: Hold the wazuh-agent package at the pinned version
+  ansible.builtin.dpkg_selections:
+    name: wazuh-agent
+    selection: hold
+
+# Regenerate ossec.conf from a 4.9-schema template. A downgrade reuses the newer
+# agent's config, which carries syscollector tags (<users>/<groups>/<services>)
+# the 4.9 binary rejects ("No such tag ... at module 'syscollector'") so it won't
+# start. This replaces the whole file with a known-good config (manager address +
+# Docker log collection on docker-host), avoiding tag-by-tag patching.
+- name: Deploy 4.9-compatible ossec.conf
+  ansible.builtin.template:
+    src: ossec.conf.j2
+    dest: /var/ossec/etc/ossec.conf
+    owner: root
+    group: wazuh
+    mode: "0640"
+  notify: Restart wazuh-agent
+
+# Apply the config now so the daemon starts against the regenerated config.
+- name: Apply pending agent restart before starting
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable Wazuh agent
+  ansible.builtin.service:
+    name: wazuh-agent
+    state: started
+    enabled: true
+
+# Auto-enrollment (authd, 1515/tcp) + forwarding (1514/tcp) start on their own
+# once the agent runs. This checks (non-fatally) that it actually connected, and
+# warns with remediation if not — a blocked manager/firewall must not wedge the
+# whole play.
+- name: Wait for the agent to connect to the manager (forwarding active)
+  ansible.builtin.command: grep -q "status='connected'" /var/ossec/var/run/wazuh-agentd.state
+  register: wazuh_agent_connected
+  until: wazuh_agent_connected.rc == 0
+  retries: 6
+  delay: 5
+  changed_when: false
+  failed_when: false
+
+- name: Warn if the agent has not connected to the manager yet
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ inventory_hostname }} is NOT 'connected' to the Wazuh manager
+      ({{ wazuh_manager_ip }}). Check, in order:
+      (1) manager firewall allows 1514/1515 — run the wazuh_manager play;
+      (2) from here `nc -vz {{ wazuh_manager_ip }} 1515` and `1514` succeed;
+      (3) `/var/ossec/etc/client.keys` is non-empty (else enrollment failed);
+      (4) `/var/ossec/logs/ossec.log` for enrollment errors.
+      Re-enroll:  systemctl stop wazuh-agent;
+      agent-auth -m {{ wazuh_manager_ip }}; systemctl start wazuh-agent.
+  when: wazuh_agent_connected.rc != 0

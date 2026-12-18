@@ -1,0 +1,16 @@
+# Trivy policy for the scan gate. Fails the build on HIGH/CRITICAL.
+severity:
+  - HIGH
+  - CRITICAL
+exit-code: 1            # non-zero => build-scan-sign.sh aborts, nothing pushed
+# Gate on ACTIONABLE risk only: block HIGH/CRITICAL that have a fix available.
+# Unfixable base-distro CVEs (no fixed version) can't be remediated by us and
+# would wedge the pipeline permanently; patch the base regularly instead.
+# NOTE: ignore-unfixed is nested under `vulnerability` (top-level is ignored).
+vulnerability:
+  ignore-unfixed: true
+scan:
+  scanners:
+    - vuln
+    - secret           # also catch secrets accidentally baked into layers (T6)
+format: table

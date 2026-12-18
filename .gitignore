@@ -1,0 +1,27 @@
+# Secrets & key material — NEVER commit
+stack/secrets/*
+!stack/secrets/README.md
+!stack/secrets/secrets.example.env
+pipeline/cosign/*.key
+pipeline/cosign/cosign.key
+pipeline/cosign/offline-signing-config.json
+pipeline/evidence/
+**/*.pem
+**/*.key
+!iac/ansible/**/*.yml
+iac/ansible/roles/*/files/*.crt
+iac/ansible/roles/*/files/*.key
+# ...but the real ansible secret vars file is NEVER committed (.example is)
+iac/ansible/secrets.yml
+# dotenv files for pipeline tooling (cosign signer, etc.) — .example stays tracked
+**/.env
+
+# Terraform
+iac/terraform/.terraform/
+iac/terraform/*.tfstate
+iac/terraform/*.tfstate.*
+iac/terraform/terraform.tfvars
+iac/terraform/.terraform.lock.hcl
+
+# Evidence output (regenerated)
+evidence/

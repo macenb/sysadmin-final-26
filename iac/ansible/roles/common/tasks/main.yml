@@ -1,0 +1,66 @@
+---
+# CIS Linux baseline relevant to the container host (CIS Docker 1.2).
+- name: Set timezone to UTC
+  community.general.timezone:
+    name: UTC
+
+- name: Install baseline security packages
+  ansible.builtin.apt:
+    name: [auditd, ufw, unattended-upgrades, fail2ban, chrony]
+    state: present
+    update_cache: true
+
+- name: Enable unattended-upgrades
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    mode: "0644"
+
+- name: Harden SSH (no root login, no password auth)
+  ansible.builtin.blockinfile:
+    path: /etc/ssh/sshd_config
+    block: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      X11Forwarding no
+      MaxAuthTries 4
+      ClientAliveInterval 300
+      ClientAliveCountMax 0
+  notify: Restart sshd
+
+- name: Default-deny firewall, allow SSH
+  community.general.ufw:
+    rule: allow
+    port: "22"
+    proto: tcp
+
+- name: UFW default deny incoming
+  community.general.ufw:
+    direction: incoming
+    policy: deny
+    state: enabled
+
+- name: Add auditd rules for Docker files (CIS 1.2.3-1.2.11)
+  ansible.builtin.copy:
+    dest: /etc/audit/rules.d/docker.rules
+    mode: "0640"
+    content: |
+      -w /usr/bin/dockerd -k docker
+      -w /etc/docker -k docker
+      -w /var/lib/docker -k docker
+      -w /etc/docker/daemon.json -k docker
+      -w /usr/bin/docker -k docker
+      # Privileged-syscall attempts from containers (incl. DENIED ones): the
+      # mount syscall surfaces the runtime least-privilege demo centrally via
+      # Wazuh's auditd decoder, even when invoked with `docker exec`.
+      -a always,exit -F arch=b64 -S mount -k privileged_mount
+      -a always,exit -F arch=b32 -S mount -k privileged_mount
+  notify: Restart auditd
+
+- name: Enable auditd
+  ansible.builtin.service:
+    name: auditd
+    state: started
+    enabled: true

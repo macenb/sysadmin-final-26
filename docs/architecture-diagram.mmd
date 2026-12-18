@@ -1,0 +1,33 @@
+%% Export: mmdc -i architecture-diagram.mmd -o architecture-diagram.png -b transparent
+%% C5 Secure Container Platform — flat network (no VLANs), trust boundaries and flows
+flowchart LR
+  subgraph client[Lab clients]
+    U[Browser]
+  end
+
+  subgraph lan["Flat LAN 172.19.5.0/24 — bridge vmbr0, no VLANs"]
+    subgraph dh["docker-host 172.19.5.10"]
+      direction TB
+      CADDY["caddy :443 TLS (win-ca cert)"]
+      subgraph fe[frontend net]
+        WEB["web Flask :8000<br/>read-only rootfs, no-new-privs, cap-drop ALL"]
+      end
+      subgraph be["backend net — internal: no egress"]
+        DB["db Postgres<br/>no published port"]
+      end
+      CADDY --> WEB --> DB
+    end
+
+    REG["registry:2 TLS + htpasswd<br/>172.19.5.11"]
+    WZ["wazuh 172.19.5.20<br/>manager + indexer + dashboard"]
+    WIN["win-ca 172.19.5.30<br/>AD CS CA + log forwarder"]
+  end
+
+  U -->|HTTPS 443| CADDY
+  WIN -->|docker push signed image| REG
+  dh -.->|docker pull signed image| REG
+  dh -.->|wazuh agent 1514/tcp| WZ
+  WIN -.->|windows events 1514/tcp| WZ
+  WIN ==>|issues TLS cert| CADDY
+  WIN ==>|issues TLS cert| REG
+  WIN -. distributes root CA .-> U

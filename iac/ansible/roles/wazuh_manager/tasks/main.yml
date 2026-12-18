@@ -1,0 +1,61 @@
+---
+# Firewall allowances for the Wazuh manager/indexer/dashboard host.
+# The `common` role sets default-deny inbound (SSH only); open the ports the
+# manager needs. Wazuh itself is installed out-of-band via the official
+# wazuh-install.sh all-in-one (see docs); this role only opens the firewall.
+# Scoped to the lab subnet so the dashboard/API/agent ports aren't world-open.
+
+- name: Allow Wazuh agent event reporting (1514/tcp)
+  community.general.ufw:
+    rule: allow
+    port: "1514"
+    proto: tcp
+    from_ip: "{{ wazuh_manager_lab_subnet }}"
+
+- name: Allow Wazuh agent enrollment (1515/tcp)
+  community.general.ufw:
+    rule: allow
+    port: "1515"
+    proto: tcp
+    from_ip: "{{ wazuh_manager_lab_subnet }}"
+
+- name: Allow Wazuh dashboard web UI (443/tcp)
+  community.general.ufw:
+    rule: allow
+    port: "443"
+    proto: tcp
+    from_ip: "{{ wazuh_manager_lab_subnet }}"
+
+- name: Allow Wazuh API (55000/tcp)
+  community.general.ufw:
+    rule: allow
+    port: "55000"
+    proto: tcp
+    from_ip: "{{ wazuh_manager_lab_subnet }}"
+
+# Custom rules so attempted container-breakout actions raise a clear, elevated
+# alert (not just a low-level audit line). They match the forwarded evidence:
+#  - auditd key 'privileged_mount' (set by the common role's mount syscall rule)
+#  - a container's own "Read-only file system" denial in its json stdout log
+- name: Deploy custom container-breakout detection rules
+  ansible.builtin.blockinfile:
+    path: /var/ossec/etc/rules/local_rules.xml
+    marker: "<!-- {mark} ANSIBLE container-breakout rules -->"
+    block: |
+      <group name="container_hardening,local,">
+        <!-- Only DENIED mounts: runc's own container-init mounts are success=yes
+             and would otherwise alert on every container launch. -->
+        <rule id="100100" level="10">
+          <if_group>audit</if_group>
+          <field name="audit.key">privileged_mount</field>
+          <field name="audit.success">no</field>
+          <description>DENIED privileged mount attempt (container least-privilege enforced)</description>
+          <group>container_breakout,gdpr_IV_35.7.d,</group>
+        </rule>
+        <rule id="100110" level="8">
+          <match>Read-only file system</match>
+          <description>Attempt to write to read-only filesystem was blocked (container hardening)</description>
+          <group>container_hardening,</group>
+        </rule>
+      </group>
+  notify: Restart wazuh-manager

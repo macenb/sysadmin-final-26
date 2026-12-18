@@ -1,0 +1,3 @@
+---
+# Source subnet permitted to reach the Wazuh manager ports (agents + admins).
+wazuh_manager_lab_subnet: "172.19.5.0/24"

@@ -1,0 +1,22 @@
+# TLS terminated with the cert issued by the Windows internal CA (win-ca).
+# No ACME: we supply the cert/key explicitly.
+proxy.lab.local {
+	tls /etc/caddy/proxy.crt /etc/caddy/proxy.key
+
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy web:8000
+
+	log {
+		output stdout          # captured by Docker json-file -> Wazuh
+		format json
+	}
+}

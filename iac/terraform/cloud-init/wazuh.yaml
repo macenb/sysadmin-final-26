@@ -1,0 +1,31 @@
+#cloud-config
+hostname: ${hostname}
+fqdn: ${hostname}.lab.local
+manage_etc_hosts: true
+
+users:
+  - name: ${ci_user}
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+    ssh_authorized_keys:
+      - ${ssh_pubkey}
+
+package_update: true
+package_upgrade: true
+packages:
+  - qemu-guest-agent
+  - python3
+  - curl
+
+# Wazuh all-in-one needs vm.max_map_count for the indexer.
+write_files:
+  - path: /etc/sysctl.d/99-wazuh.conf
+    content: "vm.max_map_count=262144\n"
+
+runcmd:
+  - systemctl enable --now qemu-guest-agent
+  - sysctl --system
+  # Install Wazuh (manager+indexer+dashboard) all-in-one:
+  - curl -sO https://packages.wazuh.com/4.9/wazuh-install.sh
+  - bash wazuh-install.sh -a -i || true

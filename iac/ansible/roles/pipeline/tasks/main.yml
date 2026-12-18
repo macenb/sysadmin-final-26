@@ -1,0 +1,147 @@
+---
+# Supply-chain tooling + scripts for the Trivy/cosign pipeline.
+# pipeline_mode: "build" (registry, sign) or "deploy" (docker-host, verify).
+
+- name: Ensure apt keyrings dir exists
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Add Trivy GPG key
+  ansible.builtin.get_url:
+    url: https://aquasecurity.github.io/trivy-repo/deb/public.key
+    dest: /etc/apt/keyrings/trivy.asc
+    mode: "0644"
+
+- name: Add Trivy repo
+  ansible.builtin.apt_repository:
+    repo: "deb [signed-by=/etc/apt/keyrings/trivy.asc] https://aquasecurity.github.io/trivy-repo/deb generic main"
+    filename: trivy
+
+- name: Install trivy
+  ansible.builtin.apt:
+    name: trivy
+    state: present
+    update_cache: true
+
+- name: Install jq (used by accept-upstream-cves.sh)
+  ansible.builtin.apt:
+    name: jq
+    state: present
+
+# DO NOT CHANGE, latest tag does not exist
+- name: Install cosign from the GitHub release .deb
+  ansible.builtin.apt:
+    deb: https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign_3.1.6_amd64.deb
+    state: present
+
+- name: Create platform dirs
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0750"
+  loop:
+    - /opt/platform
+    - /opt/platform/pipeline
+    - /opt/platform/pipeline/cosign
+    - /opt/platform/stack
+
+- name: Copy pipeline scripts
+  ansible.builtin.copy:
+    src: "{{ pipeline_repo_root }}/pipeline/{{ item }}"
+    dest: "/opt/platform/pipeline/{{ item }}"
+    mode: "0750"
+  loop:
+    - build-scan-sign.sh
+    - mirror-sign.sh
+    - accept-upstream-cves.sh
+    - scan-gate-demo.sh
+    - signature-check-demo.sh
+    - deploy-gate.sh
+
+- name: Copy Trivy policy and risk-accepted ignore list
+  ansible.builtin.copy:
+    src: "{{ pipeline_repo_root }}/pipeline/{{ item }}"
+    dest: "/opt/platform/pipeline/{{ item }}"
+    mode: "0644"
+  loop:
+    - trivy.yaml
+    - .trivyignore
+
+# --- cosign key material (guarded: may not be generated yet) ---
+- name: Check for cosign private key on the controller
+  ansible.builtin.stat:
+    path: "{{ pipeline_repo_root }}/pipeline/cosign/cosign.key"
+  delegate_to: localhost
+  become: false
+  register: pipeline_cosign_key
+  when: pipeline_mode == "build"
+
+- name: Install cosign PRIVATE key (build/sign host only)
+  ansible.builtin.copy:
+    src: "{{ pipeline_repo_root }}/pipeline/cosign/cosign.key"
+    dest: /opt/platform/pipeline/cosign/cosign.key
+    mode: "0600"
+  when:
+    - pipeline_mode == "build"
+    - pipeline_cosign_key.stat.exists | default(false)
+
+- name: Check for cosign .env (COSIGN_PASSWORD) on the controller
+  ansible.builtin.stat:
+    path: "{{ pipeline_repo_root }}/pipeline/cosign/.env"
+  delegate_to: localhost
+  become: false
+  register: pipeline_cosign_env
+  when: pipeline_mode == "build"
+
+- name: Install cosign .env (build/sign host only)
+  ansible.builtin.copy:
+    src: "{{ pipeline_repo_root }}/pipeline/cosign/.env"
+    dest: /opt/platform/pipeline/cosign/.env
+    mode: "0600"
+  when:
+    - pipeline_mode == "build"
+    - pipeline_cosign_env.stat.exists | default(false)
+
+- name: Check for cosign public key on the controller
+  ansible.builtin.stat:
+    path: "{{ pipeline_repo_root }}/pipeline/cosign/cosign.pub"
+  delegate_to: localhost
+  become: false
+  register: pipeline_cosign_pub
+  when: pipeline_mode == "deploy" or pipeline_mode == "build"
+
+- name: Install cosign PUBLIC key (deploy/verify host only)
+  ansible.builtin.copy:
+    src: "{{ pipeline_repo_root }}/pipeline/cosign/cosign.pub"
+    dest: /opt/platform/pipeline/cosign/cosign.pub
+    mode: "0644"
+  when:
+    - pipeline_mode == "deploy" or pipeline_mode == "build"
+    - pipeline_cosign_pub.stat.exists | default(false)
+
+- name: Warn when the cosign key has not been generated yet
+  ansible.builtin.debug:
+    msg: >-
+      cosign {{ 'private key (cosign.key)' if pipeline_mode == 'build' else 'public key (cosign.pub)' }}
+      not found in pipeline/cosign/ on the controller — run 'cosign generate-key-pair'
+      and re-run to enable signing/verification.
+  when: >-
+    (pipeline_mode == "build" and not (pipeline_cosign_key.stat.exists | default(false)))
+    or (pipeline_mode == "deploy" and not (pipeline_cosign_pub.stat.exists | default(false)))
+
+# --- build contexts / stack (relative paths the scripts expect: ../stack) ---
+- name: Copy web build context (build host only)
+  ansible.builtin.copy:
+    src: "{{ pipeline_repo_root }}/stack/web/"
+    dest: /opt/platform/stack/web/
+    mode: preserve
+  when: pipeline_mode == "build"
+
+- name: Copy full app stack (deploy host only)
+  ansible.builtin.copy:
+    src: "{{ pipeline_repo_root }}/stack/"
+    dest: /opt/platform/stack/
+    mode: preserve
+  when: pipeline_mode == "deploy"

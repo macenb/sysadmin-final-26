@@ -1,0 +1,39 @@
+---
+# Full platform hardening + deploy. Run: ansible-playbook -i inventory.ini site.yml
+- name: Baseline Linux hardening (all hosts incl. the Wazuh manager)
+  hosts: linux
+  become: true
+  roles:
+    - common
+
+# Open the Wazuh manager's firewall for agent + dashboard/API traffic.
+# (Wazuh itself is installed out-of-band via wazuh-install.sh — see docs.)
+- name: Wazuh manager firewall (agent + web ports)
+  hosts: wazuh_manager
+  become: true
+  roles:
+    - wazuh_manager
+
+# The Wazuh agent repo/package is only for endpoints that REPORT to the manager.
+# The manager host itself gets Wazuh from the server install, so exclude it here.
+- name: Wazuh agent (all Linux endpoints except the manager)
+  hosts: linux:!wazuh_manager
+  become: true
+  roles:
+    - wazuh_agent
+
+- name: Docker Engine + CIS Docker Benchmark + deploy gate (Trivy/cosign verify)
+  hosts: docker_host
+  become: true
+  roles:
+    - docker_host
+    - role: pipeline
+      pipeline_mode: deploy
+
+- name: Private registry (registry:2 over TLS) + build/scan/sign host
+  hosts: registry
+  become: true
+  roles:
+    - registry
+    - role: pipeline
+      pipeline_mode: build

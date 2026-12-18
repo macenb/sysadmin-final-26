@@ -1,0 +1,14 @@
+# DELIBERATELY VULNERABLE image for the "scan gate" demo.
+# Build this tag to show Trivy BLOCK it on HIGH/CRITICAL; never deploy it.
+#   ./scan-gate-demo.sh web   -> fails at the Trivy gate, nothing pushed.
+FROM python:3.9-slim-bullseye
+# Old base + known-vulnerable Python libs, all with FIXED versions available
+# (so the gate blocks them even with ignore-unfixed):
+#   PyYAML 5.3.1   -> CVE-2020-14343 (CRITICAL, fixed in 5.4)
+#   Jinja2 2.11.0  -> CVE-2024-22195 / CVE-2024-34064 (HIGH, fixed later)
+#   Werkzeug 0.15.3-> CVE-2019-14806 etc. (HIGH, fixed later)
+RUN pip install --no-cache-dir "PyYAML==5.3.1" "Jinja2==2.11.0" "Werkzeug==0.15.3"
+WORKDIR /app
+COPY app.py .
+# Runs as root, writable fs — the anti-pattern we gate against.
+CMD ["python", "app.py"]

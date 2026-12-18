@@ -1,0 +1,136 @@
+---
+# Private registry:2 over TLS, auth via htpasswd. Cert is issued by win-ca.
+# This VM runs the registry:2 CONTAINER locally, so it needs Docker Engine +
+# the compose plugin (it is a separate host from docker-host).
+- name: Ensure apt keyrings dir exists
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Install Docker apt prerequisites
+  ansible.builtin.apt:
+    name: [ca-certificates, curl, gnupg]
+    state: present
+    update_cache: true
+
+- name: Add Docker GPG key
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/ubuntu/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    mode: "0644"
+
+- name: Add Docker repo
+  ansible.builtin.apt_repository:
+    repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu jammy stable"
+    filename: docker
+
+- name: Install Docker Engine + compose plugin
+  ansible.builtin.apt:
+    name: [docker-ce, docker-ce-cli, containerd.io, docker-compose-plugin]
+    state: present
+    update_cache: true
+
+- name: Enable and start Docker
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Create registry dirs
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0750"
+  loop:
+    - /opt/registry
+    - /opt/registry/certs
+    - /opt/registry/auth
+    - /opt/registry/data
+
+# Root CA is exported from win-ca into this role's files/ on the CONTROLLER before
+# running. Skip trust install if it's not there yet; re-run once exported.
+- name: Check for exported Lab Root CA on the controller
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/rootca.crt"
+  delegate_to: localhost
+  become: false
+  register: registry_rootca
+
+- name: Install Lab Root CA (trust pulls/pushes)
+  ansible.builtin.copy:
+    src: files/rootca.crt
+    dest: /usr/local/share/ca-certificates/lab-root-ca.crt
+    mode: "0644"
+  when: registry_rootca.stat.exists
+  notify:
+    - Update CA trust store
+    - Restart docker
+
+- name: Warn when the Lab Root CA has not been exported yet
+  ansible.builtin.debug:
+    msg: >-
+      rootca.crt not found in {{ role_path }}/files/ — skipping CA trust.
+      Export it from win-ca and re-run before using the registry over TLS.
+  when: not registry_rootca.stat.exists
+
+- name: Place registry server cert + key (issued by win-ca)
+  ansible.builtin.copy:
+    src: "files/{{ item }}"
+    dest: "/opt/registry/certs/{{ item }}"
+    mode: "0600"
+  loop:
+    - registry.crt
+    - registry.key
+
+- name: Install passlib (required by the htpasswd module, runs on this host)
+  ansible.builtin.apt:
+    name: python3-passlib
+    state: present
+    update_cache: true
+
+- name: Create htpasswd (bcrypt) for push auth
+  community.general.htpasswd:
+    path: /opt/registry/auth/htpasswd
+    name: "{{ registry_user | default('ci') }}"
+    password: "{{ registry_password }}"   # pass via --extra-vars or vault
+    crypt_scheme: bcrypt
+    mode: "0600"
+
+- name: Allow registry TLS port through host firewall
+  community.general.ufw:
+    rule: allow
+    port: "5000"
+    proto: tcp
+
+- name: Deploy registry compose
+  ansible.builtin.copy:
+    dest: /opt/registry/docker-compose.yml
+    mode: "0640"
+    content: |
+      services:
+        registry:
+          image: registry:2.8.3
+          restart: on-failure:5
+          ports:
+            - "172.19.5.11:5000:5000"
+          environment:
+            REGISTRY_HTTP_TLS_CERTIFICATE: /certs/registry.crt
+            REGISTRY_HTTP_TLS_KEY: /certs/registry.key
+            REGISTRY_AUTH: htpasswd
+            REGISTRY_AUTH_HTPASSWD_REALM: Registry
+            REGISTRY_AUTH_HTPASSWD_PATH: /auth/htpasswd
+            REGISTRY_STORAGE_DELETE_ENABLED: "true"
+          volumes:
+            - ./certs:/certs:ro
+            - ./auth:/auth:ro
+            - ./data:/var/lib/registry
+          read_only: true
+          tmpfs: [/tmp]
+          security_opt: ["no-new-privileges:true"]
+          cap_drop: ["ALL"]
+
+- name: Start registry
+  community.docker.docker_compose_v2:
+    project_src: /opt/registry
+    state: present
